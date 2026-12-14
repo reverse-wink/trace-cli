@@ -2,11 +2,16 @@ package main
 
 import (
 	"bufio"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 )
 
 type Match struct {
+	File string
 	Line int
 	Text string
 }
@@ -25,7 +30,7 @@ func ScanFile(path string, pattern string) ([]Match, error) {
 		lineNum = lineNum + 1
 		line := scanner.Text()
 		if strings.Contains(line, pattern) {
-			matches = append(matches, Match{Line: lineNum, Text: line})
+			matches = append(matches, Match{File: path, Line: lineNum, Text: line})
 		}
 	}
 
@@ -34,4 +39,78 @@ func ScanFile(path string, pattern string) ([]Match, error) {
 	}
 
 	return matches, nil
+}
+
+func ScanDir(root, pattern string, workers int) ([]Match, error) {
+	if workers <= 0 {
+		workers = 4
+	}
+
+	jobs := make(chan string, 64)
+	results := make(chan []Match, 64)
+	errs := make(chan error, 1)
+
+	var walkErr error
+	go func() {
+		defer close(jobs)
+		walkErr = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			jobs <- path
+			return nil
+		})
+	}()
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for path := range jobs {
+				matches, err := ScanFile(path, pattern)
+				if err != nil {
+					select {
+					case errs <- err:
+					default:
+					}
+					continue
+				}
+				if len(matches) > 0 {
+					results <- matches
+				}
+			}
+		}()
+	}
+
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	var allMatches []Match
+	for fileMatches := range results {
+		allMatches = append(allMatches, fileMatches...)
+	}
+
+	if walkErr != nil {
+		return nil, walkErr
+	}
+	select {
+	case err := <-errs:
+		return nil, err
+	default:
+	}
+
+	sort.Slice(allMatches, func(i, j int) bool {
+		if allMatches[i].File == allMatches[j].File {
+			return allMatches[i].Line < allMatches[j].Line
+		}
+		return allMatches[i].File < allMatches[j].File
+	})
+
+	return allMatches, nil
 }

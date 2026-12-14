@@ -7,21 +7,36 @@ import (
 )
 
 func main() {
-	filePath := flag.String("file", "", "path to the file to scan")
+	file := flag.String("file", "", "path to file to scan")
+	dir := flag.String("dir", "", "path to directory to scan recursively")
 	pattern := flag.String("pattern", "", "substring to search for")
+	workers := flag.Int("workers", 4, "number of concurrent worker goroutines")
 	flag.Parse()
-	
-	if *filePath == "" || *pattern == "" {
-		fmt.Fprintln(os.Stderr, "usage: trace-cli -file <path> -pattern <text>")
+
+	if *pattern == "" || (*file == "" && *dir == "") {
+		fmt.Fprintln(os.Stderr, "usage: trace-cli (-file <path> | -dir <path>) -pattern <text> [-workers <n>]")
 		os.Exit(1)
 	}
-	matches, err := ScanFile(*filePath, *pattern)
+
+	var (
+		matches []Match
+		err     error
+	)
+	if *dir != "" {
+		matches, err = ScanDir(*dir, *pattern, *workers)
+	} else {
+		matches, err = ScanFile(*file, *pattern)
+	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
 
 	for _, m := range matches {
-		fmt.Printf("%d: %s\n", m.Line, m.Text)
+		if *dir != "" {
+			fmt.Printf("%s:%d: %s\n", m.File, m.Line, m.Text)
+		} else {
+			fmt.Printf("%d: %s\n", m.Line, m.Text)
+		}
 	}
 }
