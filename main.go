@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 )
 
 func main() {
@@ -18,12 +21,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	var (
 		matches []Match
 		err     error
 	)
 	if *dir != "" {
-		matches, err = ScanDir(*dir, *pattern, *workers)
+		matches, err = ScanDir(ctx, *dir, *pattern, *workers)
 	} else {
 		matches, err = ScanFile(*file, *pattern)
 	}

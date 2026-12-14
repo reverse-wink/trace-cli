@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -111,12 +115,47 @@ func TestScanDir(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ScanDir(tc.root, tc.pattern, tc.workers)
+			got, err := ScanDir(context.Background(), tc.root, tc.pattern, tc.workers)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("ScanDir() error = %v, wantErr %v", err, tc.wantErr)
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("ScanDir() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("returns context.Canceled when context is canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := ScanDir(ctx, root, "ERROR", 4)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ScanDir() error = %v, want %v", err, context.Canceled)
+		}
+	})
+}
+
+func BenchmarkScanDir(b *testing.B) {
+	root := b.TempDir()
+	lineBlock := "INFO request handled ok\nWARN slow query detected\nERROR connection reset by peer\n"
+	payload := []byte(strings.Repeat(lineBlock, 100))
+
+	for i := 0; i < 40; i++ {
+		path := filepath.Join(root, fmt.Sprintf("service_%02d.log", i))
+		if err := os.WriteFile(path, payload, 0o600); err != nil {
+			b.Fatalf("failed to seed benchmark file: %v", err)
+		}
+	}
+
+	b.ResetTimer()
+
+	for _, workers := range []int{1, 4, 8} {
+		b.Run(fmt.Sprintf("workers=%d", workers), func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				if _, err := ScanDir(context.Background(), root, "ERROR", workers); err != nil {
+					b.Fatalf("ScanDir() failed: %v", err)
+				}
 			}
 		})
 	}

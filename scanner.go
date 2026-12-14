@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -41,7 +42,7 @@ func ScanFile(path string, pattern string) ([]Match, error) {
 	return matches, nil
 }
 
-func ScanDir(root, pattern string, workers int) ([]Match, error) {
+func ScanDir(ctx context.Context, root, pattern string, workers int) ([]Match, error) {
 	if workers <= 0 {
 		workers = 4
 	}
@@ -57,11 +58,18 @@ func ScanDir(root, pattern string, workers int) ([]Match, error) {
 			if err != nil {
 				return err
 			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if d.IsDir() {
 				return nil
 			}
-			jobs <- path
-			return nil
+			select {
+			case jobs <- path:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		})
 	}()
 
@@ -70,17 +78,29 @@ func ScanDir(root, pattern string, workers int) ([]Match, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for path := range jobs {
-				matches, err := ScanFile(path, pattern)
-				if err != nil {
-					select {
-					case errs <- err:
-					default:
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case path, ok := <-jobs:
+					if !ok {
+						return
 					}
-					continue
-				}
-				if len(matches) > 0 {
-					results <- matches
+					matches, err := ScanFile(path, pattern)
+					if err != nil {
+						select {
+						case errs <- err:
+						default:
+						}
+						continue
+					}
+					if len(matches) > 0 {
+						select {
+						case results <- matches:
+						case <-ctx.Done():
+							return
+						}
+					}
 				}
 			}
 		}()
@@ -96,6 +116,9 @@ func ScanDir(root, pattern string, workers int) ([]Match, error) {
 		allMatches = append(allMatches, fileMatches...)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if walkErr != nil {
 		return nil, walkErr
 	}
